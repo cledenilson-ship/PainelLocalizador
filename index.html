@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PainelSE/PARÁ - Localizador</title>
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="theme-color" content="#0055CC">
+
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet-routing-machine@3.2.12/dist/leaflet-routing-machine.css" />
+    <script src="https://unpkg.com/leaflet-routing-machine@3.2.12/dist/leaflet-routing-machine.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        correiosAzul: '#0055CC',
+                        correiosAzulEscuro: '#003380',
+                        correiosAmarelo: '#FFCC00',
+                    },
+                    fontFamily: {
+                        sans: ['Roboto', 'Arial', 'sans-serif'],
+                    }
+                }
+            }
+        }
+    </script>
+</head>
+<body class="bg-gray-100 min-h-screen">
+    <div class="max-w-4xl mx-auto p-4">
+        <!-- Cabeçalho atualizado -->
+        <h1 class="text-2xl font-bold text-center text-correiosAzulEscuro mb-1">PainelSE/PARÁ</h1>
+        <p class="text-center text-correiosAzul text-sm font-medium mb-4">Localizador de Endereço</p>
+
+        <div class="bg-correiosAmarelo/20 border border-correiosAmarelo p-2 rounded mb-4 text-center text-xs text-correiosAzulEscuro">
+            💡 Use: Endereço completo ou CEP,Número | Permita localização e microfone
+        </div>
+
+        <div class="bg-white p-4 rounded-lg shadow mb-4">
+            <button id="btnMinhaPosicao" class="w-full mb-3 py-2 bg-correiosAzul hover:bg-correiosAzulEscuro text-white font-medium rounded-lg transition">📍 Minha Posição</button>
+            
+            <div class="flex flex-wrap gap-2">
+                <input type="text" id="endereco" placeholder="Digite endereço ou CEP,Número" class="flex-1 p-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-correiosAzul">
+                <button id="btnVoz" class="p-2 bg-correiosAzulEscuro hover:bg-correiosAzulEscuro/90 text-white rounded-lg transition">🎤</button>
+                <button id="btnBuscar" class="p-2 bg-correiosAzul hover:bg-correiosAzulEscuro text-white rounded-lg transition">🔍 Buscar</button>
+                <button id="btnRota" class="p-2 bg-correiosAmarelo hover:bg-correiosAmarelo/90 text-correiosAzulEscuro font-medium rounded-lg transition">🚗 Rota</button>
+                <button id="btnLimpar" class="p-2 bg-gray-500 hover:bg-gray-600 text-white rounded-lg transition">🗑️ Limpar</button>
+            </div>
+            <p id="mensagem" class="text-sm text-gray-600 mt-2 h-6"></p>
+        </div>
+
+        <div id="mapa" class="w-full h-[550px] rounded-lg shadow"></div>
+    </div>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', function() {
+            const mapa = L.map('mapa').setView([-1.2973, -47.9719], 12);
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '© OpenStreetMap'
+            }).addTo(mapa);
+
+            let minhaPosicao = null;
+            let destino = null;
+            let marcadorMinhaPos = null;
+            let marcadorDestino = null;
+            let rotaControle = null;
+
+            const input = document.getElementById('endereco');
+            const msg = document.getElementById('mensagem');
+
+            function obterLocalizacao() {
+                msg.textContent = "Obtendo localização...";
+                if (!navigator.geolocation) {
+                    msg.textContent = "❌ Não suportado";
+                    return;
+                }
+                navigator.geolocation.getCurrentPosition(
+                    (pos) => {
+                        minhaPosicao = L.latLng(pos.coords.latitude, pos.coords.longitude);
+                        mapa.setView(minhaPosicao, 16);
+                        if (marcadorMinhaPos) mapa.removeLayer(marcadorMinhaPos);
+                        marcadorMinhaPos = L.marker(minhaPosicao).addTo(mapa).bindPopup("Você está aqui").openPopup();
+                        msg.textContent = "✅ Localizado";
+                    },
+                    (erro) => {
+                        msg.textContent = erro.code === 1 ? "❌ Permita a localização" : "❌ Não foi possível obter posição";
+                    },
+                    { enableHighAccuracy: true, timeout: 10000 }
+                );
+            }
+
+            obterLocalizacao();
+
+            async function buscarEndereco() {
+                const texto = input.value.trim();
+                if (!texto) { msg.textContent = "Digite algo"; return; }
+                msg.textContent = "Buscando...";
+
+                if (/^\d{8},\d+$/.test(texto.replace(/\D/g, ','))) {
+                    const partes = texto.replace(/\D/g, ',').split(',');
+                    const cep = partes[0];
+                    const numero = partes[1];
+                    try {
+                        const resCep = await fetch(`https://viacep.com.br/ws/${cep}/json/`);
+                        const dadosCep = await resCep.json();
+                        if (dadosCep.erro) { msg.textContent = "❌ CEP inválido"; return; }
+                        const enderecoCompleto = `${dadosCep.logradouro}, ${numero}, ${dadosCep.bairro}, ${dadosCep.localidade} - ${dadosCep.uf}`;
+                        await buscarCoordenadas(enderecoCompleto);
+                    } catch { msg.textContent = "❌ Erro no CEP"; }
+                } else {
+                    await buscarCoordenadas(texto);
+                }
+            }
+
+            async function buscarCoordenadas(endereco) {
+                try {
+                    const res = await fetch(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(endereco)}&format=json&limit=1&countrycodes=BR`);
+                    const dados = await res.json();
+                    if (dados.length === 0) { msg.textContent = "❌ Não encontrado"; return; }
+                    destino = L.latLng(dados[0].lat, dados[0].lon);
+                    mapa.setView(destino, 16);
+                    if (marcadorDestino) mapa.removeLayer(marcadorDestino);
+                    marcadorDestino = L.marker(destino).addTo(mapa).bindPopup(dados[0].display_name).openPopup();
+                    input.value = dados[0].display_name;
+                    msg.textContent = "✅ Localizado";
+                } catch { msg.textContent = "❌ Erro na busca"; }
+            }
+
+            function tracarRota() {
+                if (!minhaPosicao) { msg.textContent = "❌ Atualize sua posição"; return; }
+                if (!destino) { msg.textContent = "❌ Busque um endereço"; return; }
+                msg.textContent = "Calculando rota...";
+                if (rotaControle) mapa.removeControl(rotaControle);
+                rotaControle = L.Routing.control({
+                    waypoints: [minhaPosicao, destino],
+                    language: 'pt-BR',
+                    lineOptions: { styles: [{ color: '#0055CC', weight: 5 }] }
+                }).addTo(mapa);
+                msg.textContent = "✅ Rota pronta";
+            }
+
+            function ativarVoz() {
+                const recon = window.SpeechRecognition || window.webkitSpeechRecognition;
+                if (!recon) { msg.textContent = "❌ Voz não suportada"; return; }
+                const rec = new recon();
+                rec.lang = 'pt-BR';
+                rec.start();
+                msg.textContent = "🎤 Fale agora...";
+                rec.onresult = (e) => {
+                    input.value = e.results[0][0].transcript;
+                    buscarEndereco();
+                };
+                rec.onerror = () => msg.textContent = "❌ Não entendi";
+            }
+
+            function limpar() {
+                input.value = '';
+                msg.textContent = '';
+                destino = null;
+                if (marcadorDestino) mapa.removeLayer(marcadorDestino);
+                if (rotaControle) mapa.removeControl(rotaControle);
+                if (minhaPosicao) mapa.setView(minhaPosicao, 16);
+            }
+
+            document.getElementById('btnMinhaPosicao').addEventListener('click', obterLocalizacao);
+            document.getElementById('btnBuscar').addEventListener('click', buscarEndereco);
+            document.getElementById('btnRota').addEventListener('click', tracarRota);
+            document.getElementById('btnVoz').addEventListener('click', ativarVoz);
+            document.getElementById('btnLimpar').addEventListener('click', limpar);
+            input.addEventListener('keydown', (e) => e.key === 'Enter' && buscarEndereco());
+        });
+    </script>
+</body>
+</html>
